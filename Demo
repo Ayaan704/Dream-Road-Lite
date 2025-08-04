@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Dream Road Lite - Prototype</title>
+<meta name="viewport" content="width=device-width,initial-scale=1.0" />
+<style>
+  body { margin:0; overflow:hidden; background:#111; color:#eee; font-family:system-ui; }
+  #overlay {
+    position: absolute; top:10px; left:10px;
+    background:rgba(0,0,0,0.5); padding:8px 12px; border-radius:6px;
+    font-size:13px; line-height:1.2; z-index:10;
+    max-width:320px;
+  }
+  .hud {margin-top:6px;}
+  button {margin:4px; padding:6px 10px; border:none; border-radius:4px; cursor:pointer;}
+</style>
+</head>
+<body>
+<div id="overlay">
+  <div><strong>Dream Road Lite Prototype</strong></div>
+  <div class="hud">Lane: <span id="lane">Middle</span></div>
+  <div class="hud">Speed: <span id="speed">0</span> km/h</div>
+  <div class="hud">Time: <span id="time">Day</span></div>
+  <div style="margin-top:6px;">
+    <button id="camBtn">Toggle Camera</button>
+    <button id="toggleDayNight">Day/Night</button>
+    <button id="toggleRain">Rain</button>
+  </div>
+  <div style="margin-top:8px; font-size:11px;">
+    Controls: A/D = change lane, W/S = accelerate/brake, C = camera, R = toggle rain
+  </div>
+</div>
+<script type="module">
+// Basic Three.js highway prototype
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.154.0/build/three.module.js';
+import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.154.0/examples/jsm/controls/OrbitControls.js';
+
+let scene, camera, renderer;
+let playerCar, aiCars = [];
+let laneIndex = 1; // 0=slow,1=normal,2=fast
+let speed = 0;
+let isRaining = false;
+let isNight = false;
+let clock = new THREE.Clock();
+let rainParticles;
+const laneSpeeds = [30, 60, 100]; // km/h base
+
+init();
+animate();
+
+function init(){
+  scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0xcccccc, 0.002);
+  renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  // Camera group to allow switch
+  camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+  camera.position.set(0, 2, -5);
+  scene.add(camera);
+
+  // Lights
+  const ambient = new THREE.HemisphereLight(0xffffff, 0x444466, 0.7);
+  scene.add(ambient);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+  dir.position.set(-5,10,5);
+  scene.add(dir);
+
+  // Ground / highway
+  const road = new THREE.Mesh(
+    new THREE.PlaneGeometry(60, 1000, 10, 100),
+    new THREE.MeshStandardMaterial({color:0x2f2f2f})
+  );
+  road.rotation.x = -Math.PI/2;
+  road.position.z = 0;
+  scene.add(road);
+  // Lane markings
+  for(let i= -1; i<=1; i++){
+    const mark = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 1000),
+      new THREE.MeshBasicMaterial({color:0xffffff})
+    );
+    mark.rotation.x = -Math.PI/2;
+    mark.position.x = (i)*3 + 0; // spacing
+    mark.position.y = 0.01;
+    scene.add(mark);
+  }
+
+  // Player car (simple box)
+  const carGeom = new THREE.BoxGeometry(1.2,0.5,2.5);
+  const carMat = new THREE.MeshStandardMaterial({color:0x1565c0});
+  playerCar = new THREE.Mesh(carGeom, carMat);
+  playerCar.position.set(0,0.25,5);
+  scene.add(playerCar);
+
+  // AI Cars
+  const aiColors = [0xff0000,0x00ff00,0xffff00,0xff88ff];
+  for(let i=0;i<8;i++){
+    const mat = new THREE.MeshStandardMaterial({color:aiColors[i%aiColors.length]});
+    const ai = new THREE.Mesh(new THREE.BoxGeometry(1.2,0.5,2.5), mat);
+    ai.position.set((Math.floor(i/3)-1)*3, 0.25, -20 - i*10);
+    ai.userData = {speed: laneSpeeds[1] * (0.9 + Math.random()*0.2), targetLane:1};
+    scene.add(ai);
+    aiCars.push(ai);
+  }
+
+  // Farmland left
+  const farm = new THREE.Mesh(
+    new THREE.PlaneGeometry(200,1000),
+    new THREE.MeshStandardMaterial({color:0x447744})
+  );
+  farm.rotation.x = -Math.PI/2;
+  farm.position.set(-25,0,0);
+  scene.add(farm);
+  // Opposite highway right
+  const oppRoad = new THREE.Mesh(
+    new THREE.PlaneGeometry(30, 1000),
+    new THREE.MeshStandardMaterial({color:0x1f1f1f})
+  );
+  oppRoad.rotation.x = -Math.PI/2;
+  oppRoad.position.set(25,0,0);
+  scene.add(oppRoad);
+
+  // Simple skybox color
+  updateDayNight();
+
+  // Rain overlay (particles)
+  const rainGeo = new THREE.BufferGeometry();
+  const rainCount = 500;
+  const positions = [];
+  for(let i=0;i<rainCount;i++){
+    positions.push((Math.random()-0.5)*80, Math.random()*20+5, (Math.random()-0.5)*200);
+  }
+  rainGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions,3));
+  const rainMat = new THREE.PointsMaterial({color:0xaaaaee, size:0.1, transparent:true});
+  rainParticles = new THREE.Points(rainGeo, rainMat);
+  scene.add(rainParticles);
+  rainParticles.visible = false;
+
+  // Event listeners
+  window.addEventListener('resize', onResize);
+  document.addEventListener('keydown', onKey);
+
+  // UI buttons
+  document.getElementById('camBtn').onclick = ()=>{ /* stub for camera toggle */ };
+  document.getElementById('toggleDayNight').onclick = ()=>{
+    isNight = !isNight;
+    updateDayNight();
+    document.getElementById('time').innerText = isNight ? 'Night' : 'Day';
+  };
+  document.getElementById('toggleRain').onclick = ()=>{
+    isRaining = !isRaining;
+    rainParticles.visible = isRaining;
+  };
+}
+
+function updateDayNight(){
+  if(isNight){
+    scene.background = new THREE.Color(0x0f1320);
+    scene.fog.color.set(0x0f1320);
+  } else {
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog.color.set(0x87ceeb);
+  }
+}
+
+function onResize(){
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+function onKey(e){
+  if(e.key === 'a' || e.key==='A'){
+    laneIndex = Math.max(0, laneIndex-1);
+  }
+  if(e.key === 'd' || e.key==='D'){
+    laneIndex = Math.min(2, laneIndex+1);
+  }
+  if(e.key === 'w' || e.key==='W'){
+    speed += 30 * clock.getDelta();
+  }
+  if(e.key === 's' || e.key==='S'){
+    speed -= 50 * clock.getDelta();
+  }
+  if(e.key==='r' || e.key==='R'){
+    isRaining = !isRaining;
+    rainParticles.visible = isRaining;
+    document.getElementById('toggleRain').innerText = isRaining ? 'Rain ✓' : 'Rain';
+  }
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+
+  // Lane-based speed cap
+  const targetBase = laneSpeeds[laneIndex];
+  // Simple acceleration toward base
+  speed += (targetBase - speed) * 0.5 * dt;
+  // Clamp
+  speed = Math.max(0, Math.min(180, speed));
+
+  // Move player forward
+  const forward = speed * 0.02 * dt; // scaled
+  playerCar.position.z -= forward;
+
+  // Lateral lane positioning (smooth)
+  const targetX = (laneIndex -1)*3;
+  playerCar.position.x += (targetX - playerCar.position.x)*5*dt;
+
+  // Update camera to follow cockpit
+  camera.position.lerp(new THREE.Vector3(playerCar.position.x, 2, playerCar.position.z + 5), 0.1);
+  camera.lookAt(playerCar.position.x, 0.7, playerCar.position.z);
+
+  // AI car logic: simple lane follow + overtaking
+  aiCars.forEach(ai => {
+    // Move forward based on its speed
+    ai.position.z += -ai.userData.speed * 0.02 * dt;
+
+    // Random lane change decision
+    if(Math.random() < 0.005){
+      ai.userData.targetLane = Math.floor(Math.random()*3);
+    }
+    const destX = (ai.userData.targetLane -1)*3;
+    ai.position.x += (destX - ai.position.x)*2*dt;
+
+    // Overtake if blocked
+    // (placeholder: no collision detection yet)
+    if(ai.position.z - playerCar.position.z > -5 && ai.position.z - playerCar.position.z < 5){
+      // if slower and close, try change lane
+      if(ai.userData.speed < (laneSpeeds[ai.userData.targetLane] || 60)){
+        ai.userData.targetLane = Math.min(2, ai.userData.targetLane+1);
+      }
+    }
+  });
+
+  // Update UI
+  document.getElementById('speed').innerText = Math.round(speed);
+  const laneNames = ['Slow','Middle','Fast'];
+  document.getElementById('lane').innerText = laneNames[laneIndex];
+
+  // Rain animation
+  if(isRaining){
+    const pos = rainParticles.geometry.attributes.position.array;
+    for(let i=1;i<pos.length;i+=3){
+      pos[i] -= 0.3; // fall
+      if(pos[i] < 0) pos[i] = Math.random()*20 + 10;
+    }
+    rainParticles.geometry.attributes.position.needsUpdate = true;
+  }
+
+  renderer.render(scene, camera);
+}
+</script>
+</body>
+</html>
